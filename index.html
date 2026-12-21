@@ -185,7 +185,7 @@
         <div class="sel-line" id="selLine"></div>
         <div class="text-row">
           <input id="textInput" type="text" autocomplete="off" autocapitalize="characters"
-                 placeholder="也可打字输入，如 22AAQQQJ109765443，大王小王">
+                 placeholder="也可打字输入，从小到大如 344567910JQQQAA22，小王大王">
           <button type="button" class="btn" id="textFillBtn">填入</button>
         </div>
         <div class="actions" id="actions"></div>
@@ -222,7 +222,8 @@ function sum(c){ var s=0; for(var i=0;i<c.length;i++) s+=c[i]||0; return s; }
 function clone(c){ return c.slice(); }
 function keyOf(c){ return c.join(","); }
 function subCounts(a,b){ var r=zeros(); for(var i=0;i<15;i++) r[i]=a[i]-b[i]; return r; }
-function listFromCounts(c){ var out=[]; for(var i=14;i>=0;i--) for(var j=0;j<c[i];j++) out.push(i); return out; }
+/* 牌面一律从小到大排（小牌在左），和游戏里手牌的顺序一致，录入时照着从左往右点/打字、核对已选都顺 */
+function listFromCounts(c){ var out=[]; for(var i=0;i<15;i++) for(var j=0;j<c[i];j++) out.push(i); return out; }
 function countsLabel(c){ return listFromCounts(c).map(function(i){return RANKS[i];}).join(" "); }
 
 function classifyRaw(c){
@@ -1380,7 +1381,7 @@ function renderPad(){
   if(S.phase==="setup"){
     if(S.setupTab==="hand"){
       label.innerHTML="录入我的手牌";
-      sub="已选 "+sum(S.myHand)+" / "+expectedHand()+" 张"+(S.landlord===0?"（含底牌）":"");
+      sub="已选 "+sum(S.myHand)+" / "+expectedHand()+" 张"+(S.landlord===0?"（含底牌）":"")+" · 小牌在左，从小到大录入";
     } else {
       label.innerHTML="录入底牌";
       sub="已选 "+sum(S.bottom)+" / 3 张"+(S.landlord===0?"（从你的手牌里选）":"");
@@ -1555,7 +1556,7 @@ function scheduleCompute(){
         :"点下面高亮的大按钮「按推荐出这手」确认；点备选可以换一手，然后继续录入下家的牌。")+"</div>";
       $("recoBody").innerHTML=html;
       if(sum(selection)===0&&!best.pass){
-        selection=clone(best.counts); selStack=listFromCounts(selection).reverse();
+        selection=clone(best.counts); selStack=listFromCounts(selection);
         renderPad();
       }
       passHighlighted=!!best.pass&&sum(selection)===0;
@@ -1692,20 +1693,20 @@ function parseCards(str){
 }
 function fillFromText(){
   var input=$("textInput"), c=parseCards(input.value);
-  if(!c||sum(c)===0){ setMsg("没认出这些牌。写法如 22AAQQQJ109765443，大王小王直接打字。",true); return; }
+  if(!c||sum(c)===0){ setMsg("没认出这些牌。写法从小到大如 344567910JQQQAA22，小王大王直接打字。",true); return; }
   var lim=rankLimits(), i;
   if(S.phase==="setup"){
     /* 录入阶段按整副牌校验，替换当前页签 */
     for(i=0;i<15;i++) if(c[i]>DECK[i]){ setMsg(RANKS[i]+" 最多 "+DECK[i]+" 张。",true); return; }
     if(S.setupTab==="hand") S.myHand=c; else S.bottom=c;
-    selStack=listFromCounts(c).reverse();
+    selStack=listFromCounts(c);
     setMsg("已填入 "+sum(c)+" 张。");
     renderAll();
   } else {
     for(i=0;i<15;i++) if(c[i]>lim[i]){
       setMsg("这手里 "+RANKS[i]+" 的数量对不上（最多 "+lim[i]+" 张），检查一下。",true); return;
     }
-    selection=c; selStack=listFromCounts(c).reverse();
+    selection=c; selStack=listFromCounts(c);
     passHighlighted=false;
     setMsg("");
     renderPad(); renderActions();
@@ -1743,7 +1744,7 @@ $("actions").addEventListener("click",function(e){
 $("recoBody").addEventListener("click",function(e){
   var btn=e.target.closest("[data-alt]"); if(!btn) return;
   var o=currentOptions[+btn.getAttribute("data-alt")]; if(!o) return;
-  selection=clone(o.counts); selStack=listFromCounts(selection).reverse();
+  selection=clone(o.counts); selStack=listFromCounts(selection);
   passHighlighted=!!o.pass;
   setMsg(o.pass?"已选「不出」，点下面高亮的大按钮「我不出 · 推荐」确认。"
     :(+btn.getAttribute("data-alt")===0?"已选推荐这手，点下面高亮的大按钮「按推荐出这手」确认。"
@@ -1867,7 +1868,7 @@ function recognizeShot(){
     var notes=[];
     if(hand.kept>=10){
       S.myHand=hand.counts; S.setupTab="hand";
-      selStack=listFromCounts(hand.counts).reverse();
+      selStack=listFromCounts(hand.counts);
       $("textInput").value=listFromCounts(hand.counts).map(function(i){return RANKS[i];}).join("");
       notes.push("手牌识别到 "+hand.kept+" 张（应为 "+expectedHand()+" 张）");
       if(hand.kept!==expectedHand())
