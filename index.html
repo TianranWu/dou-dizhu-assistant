@@ -91,6 +91,15 @@
   .btn{background:rgba(0,0,0,.25);border:1px solid var(--panel-line);color:var(--ink);
     border-radius:12px;padding:13px 16px;font-size:15px;cursor:pointer;min-height:50px;font-weight:600;white-space:nowrap}
   .btn.primary{background:var(--gold);color:var(--gold-ink);border-color:var(--gold);flex:1;font-size:17px;font-weight:800}
+  .btn.reco-highlight{box-shadow:0 0 0 2px rgba(232,196,118,.35),0 0 18px rgba(232,196,118,.45);
+    animation:recoPulse 1.2s ease-in-out infinite}
+  @keyframes recoPulse{
+    0%,100%{box-shadow:0 0 0 2px rgba(232,196,118,.25),0 0 10px rgba(232,196,118,.3)}
+    50%{box-shadow:0 0 0 3px rgba(232,196,118,.55),0 0 22px rgba(232,196,118,.65)}}
+  @media(prefers-reduced-motion:reduce){ .btn.reco-highlight{animation:none} }
+  /* 遵循推荐的按钮：整行大按钮，实战时一眼找到、一指点中 */
+  .btn.follow-big{flex:1 1 100%;min-height:82px;padding:20px 24px;
+    font-size:25px;font-weight:800;letter-spacing:.05em;border-radius:18px}
   .btn:disabled{opacity:.4;cursor:default}
   .msg{margin-top:12px;font-size:14px;line-height:1.55;color:var(--gold);min-height:20px}
   .msg.err{color:#ff9d94}
@@ -740,6 +749,16 @@ var S={
 };
 var selection=zeros(), selStack=[], snapshots=[];
 var currentOptions=[], computeToken=0, lastComputeKey="";
+/* 推荐（或用户在备选里选定）为「不出」时，高亮「我不出」按钮 */
+var passHighlighted=false;
+function bestIsPass(){
+  return S.phase==="play"&&S.turn===0&&currentOptions.length>0&&!!currentOptions[0].pass;
+}
+/* 当前选的牌正好是第一推荐（且不是不出）时，出牌按钮就是「按推荐出这手」 */
+function selectionIsBestReco(){
+  return S.phase==="play"&&S.turn===0&&currentOptions.length>0&&!currentOptions[0].pass&&
+    sum(selection)>0&&keyOf(selection)===keyOf(currentOptions[0].counts);
+}
 
 function $(id){ return document.getElementById(id); }
 function setMsg(text,err){
@@ -821,7 +840,7 @@ function renderSelLine(){
   var el=$("selLine"), active=activeCounts();
   if(sum(active)===0){
     el.innerHTML=S.phase==="setup"?"<span class='muted'>还没选牌，点上面的牌面添加。</span>"
-      :"<span class='muted'>还没选牌。"+(S.phase==="play"&&S.lastPlay&&S.turn!==S.lastPlay.player?"不出就点「不出」。":"")+"</span>";
+      :"<span class='muted'>还没选牌。"+(S.phase==="play"&&S.lastPlay&&S.turn!==S.lastPlay.player?"不出就点「"+(S.turn===0?"我不出":"他不出")+"」。":"")+"</span>";
     return;
   }
   var html="已选：<b>"+countsLabel(active)+"</b>（"+sum(active)+"张）";
@@ -885,8 +904,16 @@ function renderActions(){
     acts=[["delOne","删一张"],["clearAll","全部清空"],["start","开始对局","primary"]];
   } else if(S.phase==="play"){
     acts=[["delOne","删一张"],["clearSel","清除选择"]];
-    if(S.lastPlay&&S.turn!==S.lastPlay.player) acts.push(["pass",S.turn===0?"我不出":"他不出"]);
-    acts.push(["confirm",S.turn===0?"就出这手":"记录这手","primary"]);
+    var highlightPass=passHighlighted&&S.turn===0;
+    var followReco=selectionIsBestReco();
+    if(S.lastPlay&&S.turn!==S.lastPlay.player)
+      acts.push(["pass",S.turn===0?(highlightPass?"我不出 · 推荐":"我不出"):"他不出",
+                 highlightPass?"primary reco-highlight follow-big":""]);
+    /* 推荐不出时只让「我不出」做成高亮大按钮，「就出这手」退成普通按钮，免得两个都亮分不清点哪个；
+       轮到我出牌时出牌按钮一律做大，正好是第一推荐时再加高亮并标明「按推荐」 */
+    acts.push(["confirm",
+               S.turn===0?(followReco?"按推荐出这手":"就出这手"):"记录这手",
+               highlightPass?"":("primary"+(S.turn===0?" follow-big":"")+(followReco?" reco-highlight":""))]);
     acts.push(["undo","撤销"],["restart","重开"]);
   } else {
     acts=[["undo","撤销"],["newGame","再来一局","primary"]];
@@ -922,6 +949,7 @@ function computeKey(){
     S.remaining.join(","),S.lastPlay?S.lastPlay.player+":"+keyOf(S.lastPlay.move.counts):"-"].join("|");
 }
 function scheduleCompute(){
+  if(S.phase!=="play"&&passHighlighted){ passHighlighted=false; renderActions(); }
   if(S.phase==="setup"){
     setWin(null,"录入手牌开始对局后，这里实时显示你这边的胜率估算");
     $("recoHead").textContent="推荐出法";
@@ -939,6 +967,7 @@ function scheduleCompute(){
   var key=computeKey();
   if(key===lastComputeKey) return;
   lastComputeKey=key;
+  currentOptions=[]; passHighlighted=false; renderActions();
   var token=++computeToken;
   $("recoHead").textContent=S.turn===0?"推荐出法":"等待出牌";
   if(S.turn===0) $("recoBody").innerHTML='<div class="muted">正在推演几种出法，算胜率…</div>';
@@ -959,16 +988,21 @@ function scheduleCompute(){
           (idx===0?"推荐：":"备选：")+(o.pass?"不出":countsLabel(o.counts)+"（"+TYPE_NAMES[o.move.type]+"）")+
           '</span><span class="pct">胜率 '+Math.round(o.win*100)+"%</span></button>";
       }).join("")+"</div>";
-      html+='<div class="muted" style="margin-top:8px">点备选可以换一手；确认后点「就出这手」，然后继续录入下家的牌。</div>';
+      html+='<div class="muted" style="margin-top:8px">'+(best.pass
+        ?"点下面高亮的大按钮「我不出 · 推荐」确认；也可以点备选换一手。"
+        :"点下面高亮的大按钮「按推荐出这手」确认；点备选可以换一手，然后继续录入下家的牌。")+"</div>";
       $("recoBody").innerHTML=html;
       if(sum(selection)===0&&!best.pass){
         selection=clone(best.counts); selStack=listFromCounts(selection).reverse();
         renderPad();
       }
+      passHighlighted=!!best.pass&&sum(selection)===0;
+      renderActions();
     } else {
       var win=estimateCurrentWin(260);
       if(token!==computeToken) return;
       setWin(win,"你这边（"+teamName()+"）胜率估算 · 当前局面 · 蒙特卡洛模拟 260 局");
+      passHighlighted=false; renderActions();
       $("recoBody").innerHTML='<div class="muted">轮到'+PLAYER_NAMES[S.turn]+PLAYER_SUB[S.turn]+
         "出牌。在下面点选他出的牌（或点「他不出」），轮到你时立刻给出推荐。</div>";
     }
@@ -994,7 +1028,7 @@ function applyPlay(player,counts){
     if(S.passStreak>=2){ S.lastPlay=null; S.passStreak=0; }
   }
   if(S.phase!=="done") S.turn=(player+1)%3;
-  clearSelection(); setMsg("");
+  clearSelection(); currentOptions=[]; passHighlighted=false; setMsg("");
   renderAll();
 }
 function startGame(){
@@ -1020,7 +1054,7 @@ function startGame(){
   S.playedBy=[zeros(),zeros(),zeros()]; S.playedTotal=zeros();
   S.history=[]; S.lastPlay=null; S.passStreak=0; S.winner=null;
   S.turn=S.landlord; S.phase="play";
-  snapshots=[]; clearSelection(); lastComputeKey="";
+  snapshots=[]; clearSelection(); currentOptions=[]; passHighlighted=false; lastComputeKey="";
   setMsg(S.turn===0?"你先出，看上面的推荐。":"先录入"+PLAYER_NAMES[S.turn]+"领出的牌。");
   renderAll();
 }
@@ -1039,7 +1073,9 @@ function doAction(act){
   if(act==="start") startGame();
   else if(act==="confirm") confirmPlay();
   else if(act==="pass") applyPlay(S.turn,null);
-  else if(act==="clearSel"){ clearSelection(); renderPad(); }
+  else if(act==="clearSel"){
+    clearSelection(); passHighlighted=bestIsPass(); renderPad(); renderActions();
+  }
   else if(act==="clearAll"){
     S.myHand=zeros(); S.bottom=zeros(); selStack=[]; setMsg("已清空，录入新一局的手牌和底牌。");
     renderAll();
@@ -1051,12 +1087,13 @@ function doAction(act){
       if(active[r]>0){ active[r]--; done=true; }
     }
     if(!done) for(var i=14;i>=0;i--) if(active[i]>0){ active[i]--; break; }
-    renderStatus(); renderPad();
+    if(S.phase==="play") passHighlighted=sum(selection)===0&&bestIsPass();
+    renderStatus(); renderPad(); renderActions();
   }
   else if(act==="undo"){
     if(!snapshots.length) return;
     S=JSON.parse(snapshots.pop());
-    clearSelection(); lastComputeKey=""; setMsg("已撤销上一步。");
+    clearSelection(); currentOptions=[]; passHighlighted=false; lastComputeKey=""; setMsg("已撤销上一步。");
     renderAll();
   }
   else if(act==="restart"){
@@ -1064,7 +1101,7 @@ function doAction(act){
     if(S.initialHand){ S.myHand=clone(S.initialHand); S.bottom=clone(S.initialBottom); }
     S.history=[]; S.lastPlay=null; S.winner=null; snapshots=[];
     S.playedBy=[zeros(),zeros(),zeros()]; S.playedTotal=zeros();
-    clearSelection(); lastComputeKey=""; setMsg("回到录入界面，改好手牌再开始。");
+    clearSelection(); currentOptions=[]; passHighlighted=false; lastComputeKey=""; setMsg("回到录入界面，改好手牌再开始。");
     renderAll();
   }
   else if(act==="newGame"){
@@ -1072,7 +1109,7 @@ function doAction(act){
     S.myHand=zeros(); S.bottom=zeros();
     S.history=[]; S.lastPlay=null; S.winner=null; snapshots=[];
     S.playedBy=[zeros(),zeros(),zeros()]; S.playedTotal=zeros();
-    clearSelection(); lastComputeKey=""; setMsg("录入新一局的手牌和底牌。");
+    clearSelection(); currentOptions=[]; passHighlighted=false; lastComputeKey=""; setMsg("录入新一局的手牌和底牌。");
     renderAll();
   }
 }
@@ -1107,8 +1144,9 @@ function fillFromText(){
       setMsg("这手里 "+RANKS[i]+" 的数量对不上（最多 "+lim[i]+" 张），检查一下。",true); return;
     }
     selection=c; selStack=listFromCounts(c).reverse();
+    passHighlighted=false;
     setMsg("");
-    renderPad();
+    renderPad(); renderActions();
   }
   input.value="";
 }
@@ -1123,7 +1161,8 @@ $("pad").addEventListener("click",function(e){
     return;
   }
   active[r]++; selStack.push(r); setMsg("");
-  renderStatus(); renderPad();
+  if(S.phase==="play") passHighlighted=false;
+  renderStatus(); renderPad(); renderActions();
 });
 $("identitySeg").addEventListener("click",function(e){
   var btn=e.target.closest("[data-landlord]"); if(!btn) return;
@@ -1143,8 +1182,11 @@ $("recoBody").addEventListener("click",function(e){
   var btn=e.target.closest("[data-alt]"); if(!btn) return;
   var o=currentOptions[+btn.getAttribute("data-alt")]; if(!o) return;
   selection=clone(o.counts); selStack=listFromCounts(selection).reverse();
-  setMsg(o.pass?"已选「不出」，点下面的「我不出」确认。":"已选这手，点「就出这手」确认。");
-  renderPad();
+  passHighlighted=!!o.pass;
+  setMsg(o.pass?"已选「不出」，点下面高亮的大按钮「我不出 · 推荐」确认。"
+    :(+btn.getAttribute("data-alt")===0?"已选推荐这手，点下面高亮的大按钮「按推荐出这手」确认。"
+                                      :"已选这手，点下面大按钮「就出这手」确认。"));
+  renderPad(); renderActions();
 });
 $("textFillBtn").addEventListener("click",fillFromText);
 $("textInput").addEventListener("keydown",function(e){
