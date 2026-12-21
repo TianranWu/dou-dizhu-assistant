@@ -115,6 +115,17 @@
   .history .type{color:var(--muted);font-size:12px}
   .empty{color:var(--muted);font-size:13px}
   .done-banner{font-size:26px;font-weight:800;text-align:center;padding:8px 0 2px}
+  .shot-box{border:1.5px dashed rgba(232,196,118,.55);border-radius:14px;
+    padding:12px;margin-bottom:14px;background:rgba(0,0,0,.18)}
+  .shot-box.drag{border-color:var(--gold);background:rgba(232,196,118,.12)}
+  .shot-title{font-size:16px;font-weight:700;margin-bottom:4px}
+  .shot-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}
+  .shot-row .btn{flex:1}
+  .shot-preview{display:none;max-width:100%;max-height:220px;border-radius:10px;margin-top:10px}
+  .shot-status{margin-top:10px;font-size:14px;line-height:1.55;color:var(--gold);min-height:20px}
+  .shot-sliders{display:none;gap:12px;margin-top:10px;flex-wrap:wrap}
+  .shot-sliders label{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px;flex:1;min-width:130px}
+  .shot-sliders input{width:100%}
 </style>
 </head>
 <body>
@@ -141,6 +152,23 @@
 
       <section class="panel" id="inputPanel">
         <div id="setupControls">
+          <div class="shot-box" id="shotBox">
+            <div class="shot-title">截图识别初始牌</div>
+            <div class="muted">开局截一张全屏图传进来（也可以直接粘贴 Ctrl+V，或把图片拖到这里），自动识别你的手牌和顶部底牌填好。识别完对一下，错的用下面牌面或打字改。</div>
+            <div class="shot-row">
+              <button type="button" class="btn primary" id="shotPickBtn">选择开局截图</button>
+              <button type="button" class="btn" id="shotRecoBtn" disabled>识别手牌+底牌</button>
+            </div>
+            <input type="file" id="shotFile" accept="image/*" hidden>
+            <img class="shot-preview" id="shotPreview" alt="开局截图预览">
+            <div class="shot-sliders" id="shotSliders">
+              <label>手牌区从画面 <span id="shotHandYVal">62%</span> 处开始
+                <input type="range" id="shotHandY" min="40" max="85" value="62"></label>
+              <label>底牌区在画面顶部 <span id="shotBottomYVal">20%</span> 内
+                <input type="range" id="shotBottomY" min="8" max="40" value="20"></label>
+            </div>
+            <div class="shot-status" id="shotStatus"></div>
+          </div>
           <h2>谁是地主？</h2>
           <div class="seg" id="identitySeg">
             <button type="button" data-landlord="0">我是地主</button>
@@ -1725,6 +1753,164 @@ $("recoBody").addEventListener("click",function(e){
 $("textFillBtn").addEventListener("click",fillFromText);
 $("textInput").addEventListener("keydown",function(e){
   if(e.key==="Enter"){ e.preventDefault(); fillFromText(); }
+});
+
+/* ---------- 截图识别初始牌（纯前端 OCR，只识别开局手牌+底牌） ---------- */
+var shotImage=null, shotWorker=null, shotBusy=false;
+function setShotStatus(text){ $("shotStatus").textContent=text||""; }
+function loadShotFile(file){
+  if(!file||!/^image\//.test(file.type)){ setShotStatus("这不是图片文件，选一张开局截图。"); return; }
+  var url=URL.createObjectURL(file), img=new Image();
+  img.onload=function(){
+    shotImage=img;
+    var prev=$("shotPreview"); prev.src=url; prev.style.display="block";
+    $("shotSliders").style.display="flex";
+    $("shotRecoBtn").disabled=false;
+    setShotStatus("截图已载入（"+img.naturalWidth+"×"+img.naturalHeight+"）。先选好谁是地主，再点「识别手牌+底牌」。");
+  };
+  img.onerror=function(){ setShotStatus("图片读不出来，换一张截图试试。"); };
+  img.src=url;
+}
+function loadTesseract(){
+  return new Promise(function(resolve,reject){
+    if(window.Tesseract) return resolve(window.Tesseract);
+    var s=document.createElement("script");
+    s.src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js";
+    s.onload=function(){ resolve(window.Tesseract); };
+    s.onerror=function(){ reject(new Error("ocr-load")); };
+    document.head.appendChild(s);
+  });
+}
+function cropCanvas(x0f,y0f,x1f,y1f){
+  var W=shotImage.naturalWidth,H=shotImage.naturalHeight;
+  var sx=Math.round(W*x0f),sy=Math.round(H*y0f);
+  var sw=Math.round(W*(x1f-x0f)),sh=Math.round(H*(y1f-y0f));
+  var scale=Math.min(2.2,Math.max(1,2200/sw));
+  var cv=document.createElement("canvas");
+  cv.width=Math.round(sw*scale); cv.height=Math.round(sh*scale);
+  var ctx=cv.getContext("2d");
+  ctx.imageSmoothingEnabled=true;
+  ctx.drawImage(shotImage,sx,sy,sw,sh,0,0,cv.width,cv.height);
+  /* 灰度+拉对比，牌面白底黑/红字更容易认 */
+  try{
+    var data=ctx.getImageData(0,0,cv.width,cv.height),d=data.data;
+    for(var i=0;i<d.length;i+=4){
+      var g=0.299*d[i]+0.587*d[i+1]+0.114*d[i+2];
+      g=Math.max(0,Math.min(255,(g-128)*1.35+128));
+      d[i]=d[i+1]=d[i+2]=g;
+    }
+    ctx.putImageData(data,0,0);
+  }catch(e){}
+  return cv;
+}
+var OCR_RANK={"3":0,"4":1,"5":2,"6":3,"7":4,"8":5,"9":6,"10":7,"J":8,"Q":9,"K":10,"A":11,"2":12};
+/* 从 OCR 单词里抽牌面：按横坐标排序，相邻同点数且位置几乎重合的视为同一张牌的重复识别 */
+function ranksFromWords(words,canvasWidth){
+  var toks=[];
+  (words||[]).forEach(function(w){
+    if(!w||!w.text||(w.confidence!==undefined&&w.confidence<25)) return;
+    var text=String(w.text).toUpperCase().replace(/O/g,"0");
+    var matches=text.match(/10|[3-9JQKA2]/g);
+    if(!matches) return;
+    var x0=w.bbox?w.bbox.x0:0, x1=w.bbox?w.bbox.x1:x0;
+    matches.forEach(function(m,idx){
+      toks.push({rank:OCR_RANK[m],
+                 x:x0+(x1-x0)*(matches.length>1?idx/matches.length:0),
+                 h:w.bbox?(w.bbox.y1-w.bbox.y0):0});
+    });
+  });
+  toks.sort(function(a,b){ return a.x-b.x; });
+  var out=[];
+  toks.forEach(function(t){
+    var prev=out[out.length-1];
+    if(prev&&prev.rank===t.rank&&Math.abs(prev.x-t.x)<canvasWidth*0.014) return;
+    out.push(t);
+  });
+  return out;
+}
+function countsFromTokens(toks,maxTotal){
+  var c=zeros(),kept=[];
+  toks.forEach(function(t){
+    if(kept.length>=maxTotal) return;
+    if(c[t.rank]>=DECK[t.rank]) return;
+    c[t.rank]++; kept.push(t);
+  });
+  return {counts:c,kept:kept.length};
+}
+function recognizeShot(){
+  if(!shotImage||shotBusy) return;
+  shotBusy=true; $("shotRecoBtn").disabled=true;
+  setShotStatus("正在加载识别引擎（第一次要下载，稍等）…");
+  loadTesseract().then(function(Tesseract){
+    if(shotWorker) return shotWorker;
+    return Tesseract.createWorker("eng").then(function(w){
+      return w.setParameters({
+        tessedit_pageseg_mode:"11",
+        tessedit_char_whitelist:"0123456789JQKA"
+      }).then(function(){ shotWorker=w; return w; });
+    });
+  }).then(function(worker){
+    var handY=+$("shotHandY").value/100, bottomY=+$("shotBottomY").value/100;
+    setShotStatus("正在识别手牌区…");
+    var handCv=cropCanvas(0.02,handY,0.98,1);
+    return worker.recognize(handCv).then(function(handRes){
+      setShotStatus("正在识别底牌区…");
+      var bottomCv=cropCanvas(0.28,0,0.72,bottomY);
+      return worker.recognize(bottomCv).then(function(bottomRes){
+        return {handToks:ranksFromWords(handRes.data.words,handCv.width),
+                bottomToks:ranksFromWords(bottomRes.data.words,bottomCv.width)};
+      });
+    });
+  }).then(function(r){
+    var hand=countsFromTokens(r.handToks,20);
+    var bottom=countsFromTokens(r.bottomToks,3);
+    var notes=[];
+    if(hand.kept>=10){
+      S.myHand=hand.counts; S.setupTab="hand";
+      selStack=listFromCounts(hand.counts).reverse();
+      $("textInput").value=listFromCounts(hand.counts).map(function(i){return RANKS[i];}).join("");
+      notes.push("手牌识别到 "+hand.kept+" 张（应为 "+expectedHand()+" 张）");
+      if(hand.kept!==expectedHand())
+        notes.push("张数对不上，多半漏了王或认错了几张——已把结果放进下面输入框，改好点「填入」，或直接点牌面增删");
+    } else {
+      notes.push("手牌区只认出 "+hand.kept+" 张，没填入。试试拖动「手牌区」滑杆让它正好框住你的牌，再识别一次");
+    }
+    if(bottom.kept===3){
+      S.bottom=bottom.counts;
+      notes.push("底牌识别为 "+countsLabel(bottom.counts));
+    } else {
+      notes.push("底牌只认出 "+bottom.kept+" 张，没填入，可拖动「底牌区」滑杆重试，或手动点选 3 张");
+    }
+    setShotStatus(notes.join("。")+"。");
+    setMsg("截图识别完成，对一下牌面再点「开始对局」。");
+    renderAll();
+  }).catch(function(){
+    setShotStatus("识别引擎没加载成功（可能没网），先手动点牌录入，或联网后重试。");
+  }).then(function(){
+    shotBusy=false; $("shotRecoBtn").disabled=!shotImage;
+  });
+}
+$("shotPickBtn").addEventListener("click",function(){ $("shotFile").click(); });
+$("shotFile").addEventListener("change",function(e){
+  if(e.target.files&&e.target.files[0]) loadShotFile(e.target.files[0]);
+  e.target.value="";
+});
+$("shotRecoBtn").addEventListener("click",recognizeShot);
+$("shotHandY").addEventListener("input",function(e){ $("shotHandYVal").textContent=e.target.value+"%"; });
+$("shotBottomY").addEventListener("input",function(e){ $("shotBottomYVal").textContent=e.target.value+"%"; });
+document.addEventListener("paste",function(e){
+  if(S.phase!=="setup") return;
+  var items=(e.clipboardData&&e.clipboardData.items)||[];
+  for(var i=0;i<items.length;i++)
+    if(/^image\//.test(items[i].type)){ loadShotFile(items[i].getAsFile()); break; }
+});
+["dragover","dragleave","drop"].forEach(function(ev){
+  $("shotBox").addEventListener(ev,function(e){
+    e.preventDefault();
+    $("shotBox").classList.toggle("drag",ev==="dragover");
+    if(ev==="drop"&&e.dataTransfer.files&&e.dataTransfer.files[0])
+      loadShotFile(e.dataTransfer.files[0]);
+  });
 });
 
 buildPad();
