@@ -126,6 +126,19 @@
   .shot-sliders{display:none;gap:12px;margin-top:10px;flex-wrap:wrap}
   .shot-sliders label{font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:4px;flex:1;min-width:130px}
   .shot-sliders input{width:100%}
+  .warn-panel{border-color:rgba(224,101,90,.7);background:rgba(224,101,90,.14)}
+  .warn-head{font-size:16px;font-weight:800;color:#ffb3ab;margin-bottom:6px}
+  .warn-list{list-style:none;margin:0;padding:0;font-size:14.5px;line-height:1.55}
+  .warn-list li{padding:5px 0;border-bottom:1px solid rgba(255,255,255,.08)}
+  .warn-list li:last-child{border-bottom:none}
+  .warn-high{color:#ffd9d4;font-weight:700}
+  .warn-mid{color:#ffe9b8}
+  .profile-seat{padding:9px 0;border-bottom:1px solid rgba(255,255,255,.08)}
+  .profile-seat:last-of-type{border-bottom:none}
+  .profile-seat .who{font-size:15px;font-weight:700;margin-bottom:3px}
+  .trait{display:inline-block;background:rgba(232,196,118,.16);border:1px solid rgba(232,196,118,.5);
+    color:var(--gold);border-radius:999px;padding:2px 9px;margin:2px 4px 2px 0;font-size:12.5px;font-weight:600}
+  .trait.none{background:rgba(255,255,255,.06);border-color:var(--panel-line);color:var(--muted);font-weight:400}
 </style>
 </head>
 <body>
@@ -145,6 +158,11 @@
         <div class="win-bar"><div class="win-fill" id="winFill"></div></div>
       </section>
 
+      <section class="panel warn-panel" id="warnPanel" style="display:none">
+        <div class="warn-head">风险预警</div>
+        <ul class="warn-list" id="warnList"></ul>
+      </section>
+
       <section class="panel" id="recoPanel">
         <div class="reco-head" id="recoHead">推荐出法</div>
         <div id="recoBody"><div class="muted">先在下面录入你的手牌和底牌，点「开始对局」。</div></div>
@@ -162,10 +180,10 @@
             <input type="file" id="shotFile" accept="image/*" hidden>
             <img class="shot-preview" id="shotPreview" alt="开局截图预览">
             <div class="shot-sliders" id="shotSliders">
-              <label>手牌区从画面 <span id="shotHandYVal">62%</span> 处开始
-                <input type="range" id="shotHandY" min="40" max="85" value="62"></label>
-              <label>底牌区在画面顶部 <span id="shotBottomYVal">20%</span> 内
-                <input type="range" id="shotBottomY" min="8" max="40" value="20"></label>
+              <label>手牌区从画面 <span id="shotHandYVal">64%</span> 处开始
+                <input type="range" id="shotHandY" min="40" max="85" value="64"></label>
+              <label>底牌区在画面顶部 <span id="shotBottomYVal">30%</span> 内
+                <input type="range" id="shotBottomY" min="8" max="40" value="30"></label>
             </div>
             <div class="shot-status" id="shotStatus"></div>
           </div>
@@ -198,6 +216,19 @@
         <h2>外面还剩的牌</h2>
         <div class="unseen" id="unseen"></div>
         <div class="muted" style="margin-top:8px">不含你的手牌和已打出的牌。某点数剩 4 张就是还有炸弹。</div>
+      </section>
+      <section class="panel" id="profilePanel">
+        <h2>对手画像（上/下家固定，连着打会越学越准）</h2>
+        <div id="profileBody"></div>
+        <div class="text-row">
+          <input id="profileCode" type="text" autocomplete="off" placeholder="档案代码（导出/导入用）">
+        </div>
+        <div class="actions">
+          <button type="button" class="btn" id="profileExportBtn">导出档案</button>
+          <button type="button" class="btn" id="profileImportBtn">导入档案</button>
+          <button type="button" class="btn" id="profileClearBtn">清空</button>
+        </div>
+        <div class="muted" style="margin-top:8px">画像只存在本页打开期间：关页前点「导出档案」复制代码，下次打开粘贴进来点「导入档案」，就能接着学同两个人。推演时会按他们的习惯调整（爱顶大牌的人更可能顶、藏炸的人更可能留炸），样本越少影响越小。</div>
       </section>
       <section class="panel">
         <h2>出牌记录</h2>
@@ -610,6 +641,171 @@ function bestGroups(counts){
 function isTeammate(a,b,landlord){ return a!==landlord&&b!==landlord; }
 function teammateOf(seat,landlord){ return seat===landlord?-1:(3-landlord-seat); }
 
+
+/* ================= 对手画像（跨局记忆，上/下家固定） =================
+   连着几局是同两个人时，把每局每个人的决策攒成画像：
+   跟牌爱不爱压、压不压大牌、炸弹果断还是藏着、领牌爱领小单还是组合、
+   压不压队友。推演时对手不按「平均人」打，而是按他自己的习惯选
+   对他最有利的打法；样本少时用收缩估计，影响自动变小，不乱下结论。
+   画像只存在本页打开期间，可导出成代码下次导入接着学。 */
+function emptySeatStats(){
+  return {games:0,landlordGames:0,farmerGames:0,wins:0,
+    followOpp:0,beatOpp:0,beatBig:0,beatCheap:0,passVsSmallOpp:0,passVsSmall:0,
+    followMate:0,beatMate:0,
+    leads:0,leadSingle:0,leadSmallSingle:0,leadPair:0,leadCombo:0,leadBig:0,
+    bombs:0,bombsEarly:0,bombsNonThreat:0,rockets:0};
+}
+var PROFILE={version:0,games:0,seats:{1:emptySeatStats(),2:emptySeatStats()}};
+var NEUTRAL_BIAS={press:0,big:0,bomb:0,leadSmall:0,leadCombo:0,mate:0,passSmall:0};
+function clampBias(x){ return Math.max(-1,Math.min(1,x)); }
+function confWeight(n,k){ return n/(n+k); }
+
+function processHistoryIntoProfile(seats,history,landlord,winner,countGame){
+  var rem=[0,1,2].map(function(p){ return landlord===p?20:17; });
+  var last=null,lastPlayer=-1,passStreak=0;
+  if(countGame){
+    [1,2].forEach(function(seat){
+      seats[seat].games++;
+      if(seat===landlord) seats[seat].landlordGames++; else seats[seat].farmerGames++;
+      if(winner!==null&&winner!==undefined&&
+         (seat===winner||isTeammate(seat,winner,landlord))) seats[seat].wins++;
+    });
+  }
+  history.forEach(function(h){
+    var seat=h.player, st=(seat===1||seat===2)?seats[seat]:null;
+    if(h.counts){
+      var move=classify(h.counts);
+      if(st&&move){
+        if(!last){
+          st.leads++;
+          if(move.type==="single"){ st.leadSingle++; if(move.main<=7) st.leadSmallSingle++; }
+          else if(move.type==="pair") st.leadPair++;
+          else if(move.type!=="bomb"&&move.type!=="rocket") st.leadCombo++;
+          if(move.main>=11&&move.type!=="bomb"&&move.type!=="rocket") st.leadBig++;
+        } else if(isTeammate(seat,lastPlayer,landlord)){
+          st.followMate++; st.beatMate++;
+        } else {
+          st.followOpp++; st.beatOpp++;
+          if(move.type==="bomb"||move.type==="rocket"||move.main>=11) st.beatBig++;
+          else if(move.main<=8) st.beatCheap++;
+        }
+        if(move.type==="bomb"||move.type==="rocket"){
+          if(move.type==="bomb") st.bombs++; else st.rockets++;
+          if(rem[seat]-move.len>=9) st.bombsEarly++;
+          var threat=false;
+          for(var i=0;i<3;i++)
+            if(i!==seat&&!isTeammate(seat,i,landlord)&&rem[i]<=3) threat=true;
+          if(last&&!isTeammate(seat,lastPlayer,landlord)&&rem[lastPlayer]<=4) threat=true;
+          if(!threat) st.bombsNonThreat++;
+        }
+      }
+      rem[seat]-=sum(h.counts);
+      last=move; lastPlayer=seat; passStreak=0;
+    } else {
+      if(st&&last){
+        if(isTeammate(seat,lastPlayer,landlord)) st.followMate++;
+        else{
+          st.followOpp++;
+          if(last.main<=8&&last.type!=="bomb"&&last.type!=="rocket"){
+            st.passVsSmallOpp++; st.passVsSmall++;
+          }
+        }
+      }
+      passStreak++;
+      if(passStreak>=2){ last=null; lastPlayer=-1; passStreak=0; }
+    }
+  });
+}
+var profileCache={key:"",profile:null,bias:{}};
+function effectiveProfile(){
+  var key=[PROFILE.version,S.phase,S.landlord,S.history.length,
+           S.profileRecorded?1:0].join("|");
+  if(profileCache.key===key&&profileCache.profile) return profileCache.profile;
+  var prof=JSON.parse(JSON.stringify(PROFILE));
+  if((S.phase==="play"||S.phase==="done")&&!S.profileRecorded&&S.history.length)
+    processHistoryIntoProfile(prof.seats,S.history,S.landlord,
+      S.phase==="done"?S.winner:null,false);
+  profileCache={key:key,profile:prof,bias:{}};
+  return prof;
+}
+function profileBias(seat){
+  if(seat!==1&&seat!==2) return NEUTRAL_BIAS;
+  var prof=effectiveProfile();
+  if(profileCache.bias[seat]) return profileCache.bias[seat];
+  var st=prof.seats[seat];
+  var pressRate=(st.beatOpp+5.5)/(st.followOpp+10);
+  var bigShare=(st.beatBig+1.8)/(st.beatOpp+6);
+  var bombsPerGame=st.games>0?(st.bombs+st.rockets)/st.games:0.35;
+  var bombShare=(st.bombs+st.rockets+1.05)/(st.games+3);
+  var leadSmallShare=(st.leadSmallSingle+2)/(st.leads+5);
+  var leadComboShare=(st.leadCombo+1.75)/(st.leads+5);
+  var mateRate=(st.beatMate+1)/(st.followMate+5);
+  var passSmallRate=(st.passVsSmall+2)/(st.passVsSmallOpp+5);
+  var bias={
+    press:clampBias((pressRate-0.55)*2.2*confWeight(st.followOpp,10)),
+    big:clampBias((bigShare-0.30)*2.2*confWeight(st.beatOpp,8)),
+    bomb:clampBias(((bombShare-0.35)*1.6+(bombsPerGame-0.35)*0.5)*
+                   confWeight(st.games*3+st.bombs+st.rockets,6)),
+    leadSmall:clampBias((leadSmallShare-0.40)*2.2*confWeight(st.leads,10)),
+    leadCombo:clampBias((leadComboShare-0.35)*2.2*confWeight(st.leads,10)),
+    mate:clampBias((mateRate-0.20)*2.4*confWeight(st.followMate,8)),
+    passSmall:clampBias((passSmallRate-0.40)*2.2*confWeight(st.passVsSmallOpp,8)),
+    stats:st
+  };
+  profileCache.bias[seat]=bias;
+  return bias;
+}
+function profileTraits(seat){
+  var st=effectiveProfile().seats[seat], traits=[];
+  var pressRate=st.followOpp?st.beatOpp/st.followOpp:null;
+  if(st.followOpp>=8&&pressRate>=0.68) traits.push("顶牌积极");
+  if(st.followOpp>=8&&pressRate<=0.38) traits.push("爱让牌");
+  if(st.beatOpp>=6&&st.beatBig/st.beatOpp>=0.45) traits.push("爱压大牌");
+  if(st.beatOpp>=6&&st.beatCheap/st.beatOpp>=0.6) traits.push("压牌省着大牌");
+  if(st.games>=3&&(st.bombs+st.rockets)/st.games>=0.7) traits.push("炸弹果断");
+  if(st.games>=4&&(st.bombs+st.rockets)/st.games<=0.15) traits.push("藏炸");
+  if(st.bombsNonThreat>=2) traits.push("不急也敢炸");
+  if(st.leads>=8&&st.leadSmallSingle/st.leads>=0.45) traits.push("爱领小单");
+  if(st.leads>=8&&st.leadCombo/st.leads>=0.5) traits.push("爱领组合牌");
+  if(st.followMate>=6&&st.beatMate/st.followMate>=0.35) traits.push("爱压队友");
+  if(st.followMate>=6&&st.beatMate/st.followMate<=0.1) traits.push("护队友");
+  if(st.passVsSmallOpp>=6&&st.passVsSmall/st.passVsSmallOpp>=0.65) traits.push("小牌也爱让");
+  return traits;
+}
+function recordCurrentGameProfile(){
+  if(S.profileRecorded||!S.history.length) return false;
+  processHistoryIntoProfile(PROFILE.seats,S.history,S.landlord,
+    S.phase==="done"?S.winner:null,true);
+  PROFILE.games++; PROFILE.version++;
+  S.profileRecorded=true;
+  profileCache.key="";
+  return true;
+}
+var PROFILE_KEYS=Object.keys(emptySeatStats());
+function encodeProfile(){
+  var compact={g:PROFILE.games,s:{}};
+  [1,2].forEach(function(seat){
+    compact.s[seat]=PROFILE_KEYS.map(function(k){ return PROFILE.seats[seat][k]||0; });
+  });
+  return btoa(unescape(encodeURIComponent(JSON.stringify(compact))));
+}
+function decodeProfile(code){
+  var obj=JSON.parse(decodeURIComponent(escape(atob(String(code).trim()))));
+  var seatsIn=obj&&(obj.s||obj.seats);
+  if(!seatsIn||!seatsIn[1]||!seatsIn[2]) throw new Error("bad-profile");
+  [1,2].forEach(function(seat){
+    var base=emptySeatStats(), src=seatsIn[seat];
+    PROFILE_KEYS.forEach(function(k,idx){
+      var v=+(Array.isArray(src)?src[idx]:src[k]);
+      base[k]=isFinite(v)&&v>=0?Math.round(v):0;
+    });
+    PROFILE.seats[seat]=base;
+  });
+  PROFILE.games=Math.max(0,Math.round(+(obj.g!==undefined?obj.g:obj.games))||0);
+  PROFILE.version++;
+  profileCache.key="";
+}
+
 /* 局面上下文：位置决定打法。
    农民分两种：地主下家（地主出完立刻轮到他）要顶牌，
    地主上家（他出完轮到地主）要顺牌、送队友、最后防线时必须顶住。
@@ -630,7 +826,8 @@ function makeCtx(turn,landlord,rem,last,lastPlayer,passStreak){
     downstream:turn!==landlord&&turn===(landlord+1)%3,
     upstream:turn!==landlord&&turn===(landlord+2)%3,
     third:-1, thirdActed:false, lastDefense:false,
-    oppMin:99, threat:false, teammateLast:false
+    oppMin:99, threat:false, teammateLast:false,
+    bias:profileBias(turn)
   };
   for(var i=0;i<3;i++)
     if(!isTeammate(turn,i,landlord)&&i!==turn) ctx.oppMin=Math.min(ctx.oppMin,rem[i]);
@@ -684,8 +881,14 @@ function scoreLeadMove(hand,m,ctx,turnsHint){
      m.type==="airplaneSingle"||m.type==="airplanePair") s+=2.2;
   if(m.type==="tripleSingle"||m.type==="triplePair") s+=0.8;
   var urgent=ctx.oppMin<=3||afterTurns<=1;
-  if(m.type==="bomb") s-=urgent?4:20;
-  if(m.type==="rocket") s-=urgent?6:28;
+  var bias=ctx.bias||NEUTRAL_BIAS;
+  if(m.type==="single"&&m.main<=7) s+=bias.leadSmall*5;
+  if(m.type==="straight"||m.type==="pairStraight"||m.type==="tripleSingle"||
+     m.type==="triplePair"||m.type==="airplaneSingle"||m.type==="airplanePair")
+    s+=bias.leadCombo*4;
+  if(m.type==="single"&&m.main>=11) s+=bias.big*3;
+  if(m.type==="bomb") s-=urgent?4:20-bias.bomb*9;
+  if(m.type==="rocket") s-=urgent?6:28-bias.bomb*7;
   if(m.type==="single"&&m.main>=12) s-=urgent?1:6;
   if(m.type==="pair"&&m.main>=12) s-=urgent?1:4.5;
   if(breaksBomb(hand,m)) s-=12;
@@ -749,11 +952,14 @@ function scoreFollowMove(hand,m,ctx,turnsHint){
   }
   if(ctx.threat) s+=13;
   if(ctx.lastDefense&&ctx.rem[ctx.lastPlayer]<=5) s+=7;
+  var bias=ctx.bias||NEUTRAL_BIAS;
+  s+=bias.press*6;
+  if(m.main>=10&&m.type!=="bomb"&&m.type!=="rocket") s+=bias.big*(m.main-9)*1.6;
   var bombWorthIt=ctx.threat||afterTurns<=1||
     (ctx.lastDefense&&ctx.rem[ctx.lastPlayer]<=4)||
     (minTurnsFast(hand)<=3&&ctx.oppMin<=4);
-  if(m.type==="bomb") s-=bombWorthIt?5:23;
-  if(m.type==="rocket") s-=bombWorthIt?7:31;
+  if(m.type==="bomb") s-=(bombWorthIt?5:23)-bias.bomb*9;
+  if(m.type==="rocket") s-=(bombWorthIt?7:31)-bias.bomb*7;
   if((m.type==="single"||m.type==="pair")&&m.main>=12) s-=ctx.threat?1:5;
   if(breaksBomb(hand,m)) s-=12;
   if(breaksRocket(hand,m)) s-=8;
@@ -761,6 +967,9 @@ function scoreFollowMove(hand,m,ctx,turnsHint){
 }
 function scorePass(hand,ctx){
   var s=handScore(hand,true)+2;
+  var bias=ctx.bias||NEUTRAL_BIAS;
+  s-=bias.press*6;
+  if(ctx.last&&ctx.last.main<=8) s+=bias.passSmall*5;
   if(ctx.threat) s-=30;
   if(ctx.lastDefense&&ctx.rem[ctx.lastPlayer]<=5) s-=13;
   if(ctx.rem[ctx.lastPlayer]>=10) s+=4;
@@ -784,7 +993,9 @@ function coverMove(hand,moves,ctx){
     (last.type==="single"||last.type==="pair"||last.type==="triple");
   var wantCover=!mustCover&&ctx.teammateRem<=2&&last.main<=8&&ctx.landlordRem<=4&&
     (last.type==="single"||last.type==="pair");
-  var takeOver=!mustCover&&!wantCover&&ctx.teammateRem>=5&&last.main>=10;
+  var mateBias=ctx.bias?ctx.bias.mate||0:0;
+  var takeOver=!mustCover&&!wantCover&&ctx.teammateRem>=(mateBias>0.35?4:5)&&
+    last.main>=(mateBias>0.35?9:10)&&mateBias>-0.45;
   if(!mustCover&&!wantCover&&!takeOver) return null;
   var pool=moves;
   if(moves.length>12){
@@ -802,7 +1013,7 @@ function coverMove(hand,moves,ctx){
   pool.forEach(function(m){
     var afterTurns=minTurnsFast(subCounts(hand,m.counts));
     if(takeOver&&afterTurns>1) return;
-    var s=m.main*2-afterTurns*6;
+    var s=m.main*2-afterTurns*6+mateBias*4;
     if(m.type==="bomb") s-=mustCover?2:26;
     if(m.type==="rocket") s-=mustCover?0:34;
     if(breaksBomb(hand,m)) s-=14;
@@ -929,6 +1140,134 @@ function simulate(handsIn,turn,last,lastPlayer,passStreak,landlord){
   }
   return landlord;
 }
+
+/* ================= 对手最优应对（借鉴 DouZero 的思路） =================
+   快手的 DouZero 不是算「平均胜率」，而是给每个局面-动作估价值，
+   每个人都选对自己价值最大的动作。这里用浏览器跑得动的近似：
+   采样牌局后，紧接着的两个决策点不按平均打法推演，而是把
+   「让牌 / 最便宜地压 / 压大牌 / 炸」这几个代表性选择都推演到底，
+   由行动方按自己那边的胜负选最优（同胜负时按他的画像习惯选）。
+   只在关键决策点分支（能走完、有炸、能压大牌、威胁局面），
+   其余时候用带画像的启发式策略，保证手机上算得动。 */
+function representativeOptions(hands,turn,last,lastPlayer,landlord,passStreak){
+  var hand=hands[turn], total=sum(hand);
+  var rem=[sum(hands[0]),sum(hands[1]),sum(hands[2])];
+  var ctx=makeCtx(turn,landlord,rem,last,lastPlayer,passStreak);
+  var heuristic=aiChoose(hands,turn,last,lastPlayer,landlord,passStreak);
+  var opts=[], seen={};
+  function addOpt(move,heur){
+    var key=move?keyOf(move.counts):"pass";
+    if(seen[key]) return;
+    seen[key]=1;
+    opts.push({move:move||null,heur:heur||0,
+               isHeuristic:(!!move===!!heuristic)&&
+                 (!move||keyOf(move.counts)===keyOf(heuristic.counts))});
+  }
+  if(!last){
+    if(heuristic) addOpt(heuristic,scoreLeadMove(hand,heuristic,ctx));
+    var groups=bestGroups(hand);
+    groups.slice().sort(function(a,b){ return sum(b)-sum(a); }).slice(0,2)
+      .forEach(function(g){
+        var m=classify(g); if(m){ m.counts=clone(g); addOpt(m,scoreLeadMove(hand,m,ctx)); }
+      });
+    for(var r=0;r<15;r++) if(hand[r]>=1){
+      var sc=zeros(); sc[r]=1;
+      var sm=classify(sc); sm.counts=sc; addOpt(sm,scoreLeadMove(hand,sm,ctx));
+      break;
+    }
+    return {options:opts.slice(0,3),ctx:ctx,heuristic:heuristic};
+  }
+  var moves=genMoves(hand,last);
+  var finishing=moves.filter(function(m){ return m.len===total; });
+  if(finishing.length){
+    addOpt(finishing[0],999);
+    return {options:opts,ctx:ctx,heuristic:heuristic};
+  }
+  if(heuristic) addOpt(heuristic,scoreFollowMove(hand,heuristic,ctx));
+  addOpt(null,scorePass(hand,ctx));
+  var nonBomb=moves.filter(function(m){ return m.type!=="bomb"&&m.type!=="rocket"; })
+    .sort(function(a,b){ return a.main-b.main||a.len-b.len; });
+  if(nonBomb.length){
+    addOpt(nonBomb[0],scoreFollowMove(hand,nonBomb[0],ctx));
+    var biggest=nonBomb[nonBomb.length-1];
+    addOpt(biggest,scoreFollowMove(hand,biggest,ctx));
+  }
+  var bombs=moves.filter(function(m){ return m.type==="bomb"||m.type==="rocket"; })
+    .sort(function(a,b){ return a.main-b.main; });
+  if(bombs.length) addOpt(bombs[0],scoreFollowMove(hand,bombs[0],ctx));
+  /* 分支上限 4：启发式选择、让牌、压大牌、炸优先保留 */
+  if(opts.length>4){
+    var keep=opts.filter(function(o){
+      return o.isHeuristic||!o.move||o.move.type==="bomb"||o.move.type==="rocket"||
+        (nonBomb.length&&keyOf(o.move.counts)===keyOf(nonBomb[nonBomb.length-1].counts));
+    });
+    opts=(keep.length>=2?keep:opts).slice(0,4);
+  }
+  return {options:opts,ctx:ctx,heuristic:heuristic};
+}
+function isConsequentialDecision(hands,turn,last,lastPlayer,landlord,rep){
+  var rem=[sum(hands[0]),sum(hands[1]),sum(hands[2])];
+  var ctx=rep.ctx;
+  if(rep.options.length<2) return false;
+  if(!last){
+    return ctx.oppMin<=3||rem[turn]<=5||
+      (ctx.teammate>=0&&ctx.teammateRem<=2);
+  }
+  var hasBomb=rep.options.some(function(o){
+    return o.move&&(o.move.type==="bomb"||o.move.type==="rocket"); });
+  var hasBig=rep.options.some(function(o){
+    return o.move&&o.move.main>=11&&o.move.type!=="bomb"&&o.move.type!=="rocket"; });
+  if(ctx.threat||ctx.lastDefense&&rem[lastPlayer]<=5) return true;
+  if(rem[turn]<=6) return true;
+  if(hasBomb&&(rem[lastPlayer]<=6||last.main>=10||ctx.oppMin<=4)) return true;
+  if(hasBig&&(rem[lastPlayer]<=6||last.main>=9)) return true;
+  if(ctx.teammateLast&&ctx.landlordRem<=4) return true;
+  return false;
+}
+function adversarialWinner(hands,turn,last,lastPlayer,passStreak,landlord,depth){
+  for(var p=0;p<3;p++) if(sum(hands[p])===0) return p;
+  if(depth<=0) return simulate(hands,turn,last,lastPlayer,passStreak,landlord);
+  if(!last){
+    var remNow=[sum(hands[0]),sum(hands[1]),sum(hands[2])];
+    var mateNow=teammateOf(turn,landlord);
+    var oppMinNow=99;
+    for(var i=0;i<3;i++)
+      if(i!==turn&&!isTeammate(turn,i,landlord)) oppMinNow=Math.min(oppMinNow,remNow[i]);
+    if(remNow[turn]>5&&oppMinNow>3&&(mateNow<0||remNow[mateNow]>2))
+      return simulate(hands,turn,last,lastPlayer,passStreak,landlord);
+  }
+  var rep=representativeOptions(hands,turn,last,lastPlayer,landlord,passStreak);
+  if(!isConsequentialDecision(hands,turn,last,lastPlayer,landlord,rep))
+    return simulate(hands,turn,last,lastPlayer,passStreak,landlord);
+  var bestWinner=null,bestKey=-1e9;
+  rep.options.forEach(function(opt){
+    var nextHands=[hands[0],hands[1],hands[2]], winner;
+    if(opt.move){
+      nextHands[turn]=subCounts(hands[turn],opt.move.counts);
+      if(sum(nextHands[turn])===0) winner=turn;
+      else winner=adversarialWinner(nextHands,(turn+1)%3,opt.move,turn,0,landlord,depth-1);
+    } else {
+      var passes=passStreak+1, nl=last, nlp=lastPlayer;
+      if(passes>=2){ nl=null; nlp=-1; passes=0; }
+      winner=adversarialWinner(nextHands,(turn+1)%3,nl,nlp,passes,landlord,depth-1);
+    }
+    var teamWins=winner===turn||isTeammate(turn,winner,landlord);
+    var key=(teamWins?2:0)+Math.max(-0.4,Math.min(0.4,opt.heur/250))+
+      (opt.isHeuristic?0.15:0);
+    if(key>bestKey){ bestKey=key; bestWinner=winner; }
+  });
+  return bestWinner;
+}
+function dealIsDangerous(deal){
+  var oppSeats=S.landlord===0?[1,2]:[S.landlord];
+  for(var i=0;i<oppSeats.length;i++){
+    var hand=deal[oppSeats[i]-1];
+    if(hand[13]>=1&&hand[14]>=1) return true;
+    for(var r=0;r<=12;r++) if(hand[r]===4) return true;
+  }
+  return false;
+}
+
 /* ================= 蒙特卡洛胜率 ================= */
 /* 同一局面用固定种子采样：刷新/重算不会一会儿推荐这手一会儿那手 */
 var rngState=null;
@@ -992,6 +1331,23 @@ function strongPassEvents(){
   S.history.forEach(function(h,idx){
     if(h.counts){
       var move=classify(h.counts); move.counts=clone(h.counts);
+      /* 主动行为也是信号：不急就炸、压 2/王，往往说明手里还有控制牌 */
+      if(h.player!==0){
+        var laterCards=zeros();
+        for(var j2=idx+1;j2<S.history.length;j2++)
+          if(S.history[j2].player===h.player&&S.history[j2].counts)
+            for(var r2=0;r2<15;r2++) laterCards[r2]+=S.history[j2].counts[r2];
+        var oppRemAtTime=99;
+        for(var q=0;q<3;q++)
+          if(q!==h.player&&!isTeammate(h.player,q,S.landlord))
+            oppRemAtTime=Math.min(oppRemAtTime,rem[q]);
+        if((move.type==="bomb"||move.type==="rocket")&&oppRemAtTime>3&&
+           !(last&&rem[lastPlayer]<=4))
+          events.push({kind:"bombUsed",passer:h.player,last:move,later:laterCards});
+        else if(last&&!isTeammate(h.player,lastPlayer,S.landlord)&&
+                move.main>=12&&rem[h.player]>=9)
+          events.push({kind:"bigPress",passer:h.player,last:move,later:laterCards});
+      }
       rem[h.player]-=sum(h.counts);
       last=move; lastPlayer=h.player; passStreak=0;
     } else {
@@ -1003,7 +1359,7 @@ function strongPassEvents(){
           for(var j=idx+1;j<S.history.length;j++)
             if(S.history[j].player===h.player&&S.history[j].counts)
               for(var r=0;r<15;r++) later[r]+=S.history[j].counts[r];
-          events.push({passer:h.player,last:last,later:later,
+          events.push({kind:"pass",passer:h.player,last:last,later:later,
                        threat:rem[lastPlayer]<=2});
         }
       }
@@ -1016,20 +1372,37 @@ function strongPassEvents(){
 function dealWeight(deal,events){
   var w=1;
   for(var e=0;e<events.length;e++){
-    var ev=events[e];
+    var ev=events[e], r;
     var handThen=clone(deal[ev.passer-1]);
-    for(var r=0;r<15;r++) handThen[r]+=ev.later[r];
-    var moves=genMoves(handThen,ev.last);
-    var cheap=false,bomb=false;
-    moves.forEach(function(m){
-      if(m.type==="bomb"||m.type==="rocket") bomb=true;
-      else if(m.main<=11) cheap=true;
-    });
-    if(cheap) w*=0.22;
-    if(bomb) w*=ev.threat?0.08:0.35;
-    if(w<0.01) break;
+    for(r=0;r<15;r++) handThen[r]+=ev.later[r];
+    if(ev.kind==="bombUsed"){
+      /* 炸完手里还剩炸/王炸或只剩一两手，才像他会做的事 */
+      var stillStrong=(handThen[13]>=1&&handThen[14]>=1)||
+        minTurnsFast(handThen)<=2;
+      if(!stillStrong) for(r=0;r<=12;r++) if(handThen[r]===4) stillStrong=true;
+      w*=stillStrong?1.55:0.8;
+    } else if(ev.kind==="bigPress"){
+      for(r=0;r<15;r++) handThen[r]+=ev.last.counts[r];
+      var controlRich=controlScore(handThen)>=9||handThen[12]>=2||
+        (handThen[13]>=1&&handThen[14]>=1);
+      w*=controlRich?1.4:0.85;
+    } else {
+      var moves=genMoves(handThen,ev.last);
+      var cheap=false,bomb=false;
+      moves.forEach(function(m){
+        if(m.type==="bomb"||m.type==="rocket") bomb=true;
+        else if(m.main<=11) cheap=true;
+      });
+      /* 平时爱顶牌的人让了牌，说明他更可能真压不起，信号更强；
+         平时爱让牌的人让牌，信号就弱一些 */
+      var pressBias=profileBias(ev.passer).press;
+      var strength=1+Math.max(-0.5,Math.min(0.8,pressBias));
+      if(cheap) w*=Math.pow(0.22,strength);
+      if(bomb) w*=Math.pow(ev.threat?0.08:0.35,strength);
+    }
+    if(w<0.01||w>8) break;
   }
-  return w;
+  return Math.min(w,8);
 }
 function weightedDealSamples(n){
   var deals=dealSamples(n), events=strongPassEvents();
@@ -1098,7 +1471,9 @@ function winnerForDeal(myHandAfter,deal,nextTurn,last,lastPlayer,passStreak,useE
     if(landlordWin!==null)
       return {winner:landlordWin?S.landlord:(S.landlord===0?1:0),exact:true};
   }
-  return {winner:simulate(hands,nextTurn,last,lastPlayer,passStreak,S.landlord),exact:false};
+  /* 紧接着的两个决策按行动方最优应对算，不按平均打法 */
+  return {winner:adversarialWinner(hands,nextTurn,last,lastPlayer,passStreak,S.landlord,2),
+          exact:false};
 }
 function isEndgame(){
   return sum(S.remaining)<=14;
@@ -1106,7 +1481,7 @@ function isEndgame(){
 function estimateCurrentWin(){
   seedRngFromState();
   var endgame=isEndgame();
-  var target=endgame?240:320, deadline=Date.now()+(endgame?900:650);
+  var target=endgame?240:220, deadline=Date.now()+(endgame?900:780);
   var deals=weightedDealSamples(target);
   var last=S.lastPlay?S.lastPlay.move:null;
   var lastPlayer=S.lastPlay?S.lastPlay.player:-1;
@@ -1116,10 +1491,10 @@ function estimateCurrentWin(){
     if(myTeamWon(r.winner)) wins++;
     if(r.exact) exact++;
     done++;
-    if(done>=70&&Date.now()>deadline) break;
+    if(done>=32&&Date.now()>deadline) break;
   }
   return {win:done?wins/done:0.5,samples:done,
-          modeLabel:(endgame&&exact>=done*0.6)?"残局精确搜索":"历史推断+推演"};
+          modeLabel:(endgame&&exact>=done*0.6)?"残局精确搜索":"对手最优应对+历史推断"};
 }
 
 
@@ -1137,11 +1512,13 @@ function candidateOptions(){
       heur=scoreFollowMove(S.myHand,m,ctx)-30;
       if(cover&&keyOf(cover.counts)===keyOf(m.counts)) heur+=55;
     } else heur=scoreFollowMove(S.myHand,m,ctx);
-    return {move:m,counts:m.counts,pass:false,heur:heur,wins:0,deals:0,win:0};
+    return {move:m,counts:m.counts,pass:false,heur:heur,wins:0,deals:0,win:0,
+            dangerWins:0,dangerDeals:0,adj:0};
   });
   if(last){
     var passHeur=ctx.teammateLast?handScore(S.myHand,true)+32:scorePass(S.myHand,ctx);
-    opts.push({move:null,counts:zeros(),pass:true,heur:passHeur,wins:0,deals:0,win:0});
+    opts.push({move:null,counts:zeros(),pass:true,heur:passHeur,wins:0,deals:0,win:0,
+               dangerWins:0,dangerDeals:0,adj:0});
   }
   /* 候选要多样：只按启发式取前几名会漏掉送队友、掩护、炸弹这类关键手 */
   var picked=[],pickedKeys={};
@@ -1198,6 +1575,7 @@ function evaluateOptionsOnDeals(options,deals,endgame,deadline,minDeals){
   for(var i=0;i<deals.length;i++){
     var memo={};
     var allExact=true;
+    var dangerous=dealIsDangerous(deals[i]);
     for(var j=0;j<options.length;j++){
       var o=options[j], r;
       if(o.pass){
@@ -1207,7 +1585,8 @@ function evaluateOptionsOnDeals(options,deals,endgame,deadline,minDeals){
       } else {
         r=winnerForDeal(subCounts(S.myHand,o.counts),deals[i],1,o.move,0,0,endgame,memo);
       }
-      if(myTeamWon(r.winner)) o.wins++;
+      if(myTeamWon(r.winner)){ o.wins++; if(dangerous) o.dangerWins++; }
+      if(dangerous) o.dangerDeals++;
       o.deals++;
       if(!r.exact) allExact=false;
     }
@@ -1215,7 +1594,14 @@ function evaluateOptionsOnDeals(options,deals,endgame,deadline,minDeals){
     done++;
     if(done>=minDeals&&Date.now()>deadline) break;
   }
-  options.forEach(function(o){ o.win=o.deals?o.wins/o.deals:0; });
+  options.forEach(function(o){
+    o.win=o.deals?o.wins/o.deals:0;
+    /* 风险调整：同样平均胜率，优先选对手有炸/王炸时也不容易崩的那手，
+       而不是只看平均数 */
+    o.adj=o.dangerDeals>=12
+      ? o.win*0.82+(o.dangerWins/o.dangerDeals)*0.18
+      : o.win;
+  });
   return {done:done,exactDeals:exactDeals};
 }
 
@@ -1223,12 +1609,12 @@ function evaluateMyTurn(){
   seedRngFromState();
   var info=candidateOptions();
   var totalRem=sum(S.remaining), endgame=isEndgame();
-  var budget=endgame?1150:900;
+  var budget=endgame?1150:1250;
   var start=Date.now(), deadline=start+budget;
-  var stage1=endgame?220:(totalRem>35?150:(totalRem>20?190:250));
+  var stage1=endgame?220:(totalRem>35?130:(totalRem>20?160:220));
   var r1=evaluateOptionsOnDeals(info.options,weightedDealSamples(stage1),
-                                 endgame,start+budget*0.42,35);
-  info.options.sort(function(a,b){ return (b.win-a.win)||(b.heur-a.heur); });
+                                 endgame,start+budget*0.42,26);
+  info.options.sort(function(a,b){ return (b.adj-a.adj)||(b.win-a.win)||(b.heur-a.heur); });
   var top=info.options.slice(0,3);
   var exactDeals=r1.exactDeals, totalDeals=r1.done;
   /* 第二阶段只精算前三名，把时间花在真正接近的候选上 */
@@ -1238,11 +1624,11 @@ function evaluateMyTurn(){
                                    endgame,deadline,0);
     exactDeals+=r2.exactDeals; totalDeals+=r2.done;
   }
-  top.sort(function(a,b){ return (b.win-a.win)||(b.heur-a.heur); });
+  top.sort(function(a,b){ return (b.adj-a.adj)||(b.win-a.win)||(b.heur-a.heur); });
   info.options=top;
   info.samples=top.length?top[0].deals:0;
   info.modeLabel=(endgame&&totalDeals>0&&exactDeals>=totalDeals*0.6)
-    ?"残局精确搜索":"历史推断+推演";
+    ?"残局精确搜索":"对手最优应对+历史推断";
   return info;
 }
 
@@ -1294,6 +1680,110 @@ function reasonText(best,info){
   return "用最小的代价压过这一手，保留后面的大牌（还剩约 "+afterTurns+" 手）。"+tail;
 }
 
+
+/* ================= 风险预警 =================
+   推荐之外把「最容易翻车的地方」单独报出来：对手可能有炸/王炸、
+   地主只剩 1 张别领单、同伴只剩 1-2 张要送、这手大概率被压大牌，
+   以及结合画像的提醒（下家爱顶大牌之类）。概率来自同一套
+   历史推断采样，不凭空报。 */
+function computeWarnings(best){
+  var warns=[];
+  if(S.phase!=="play") return warns;
+  function add(level,text){ warns.push({level:level,text:text}); }
+  var rem=S.remaining, landlord=S.landlord;
+  var teammate=teammateOf(0,landlord);
+  var oppSeats=landlord===0?[1,2]:[landlord];
+  if(landlord!==0&&rem[landlord]===1)
+    add("high","地主只剩 1 张：千万别领单张，领对子/三带/顺子把他闷住；跟牌也别放他走。");
+  else if(landlord!==0&&rem[landlord]===2)
+    add("high","地主只剩 2 张：别领对子，小单也危险，优先出他接不住的牌型。");
+  if(landlord===0){
+    [1,2].forEach(function(seat){
+      if(rem[seat]===1) add("high",PLAYER_NAMES[seat]+"只剩 1 张：别领单张喂他。");
+      else if(rem[seat]===2) add("mid",PLAYER_NAMES[seat]+"只剩 2 张：领对子要小心。");
+    });
+  }
+  if(teammate>=0&&rem[teammate]===1)
+    add("high","同伴只剩 1 张：领小单送他走，别压他的牌。");
+  else if(teammate>=0&&rem[teammate]===2)
+    add("mid","同伴只剩 2 张：领小对/小单送他，别压他的牌。");
+  if(S.lastPlay&&S.lastPlay.player!==0&&
+     !isTeammate(0,S.lastPlay.player,landlord)&&rem[S.lastPlay.player]<=3&&S.turn===0)
+    add("high",PLAYER_NAMES[S.lastPlay.player]+"只剩 "+rem[S.lastPlay.player]+
+      " 张还抢到了出牌权：这手能压尽量压，别让他再领一手走完。");
+
+  /* 采样算概率类风险 */
+  seedRngFromState();
+  var deals=weightedDealSamples(220);
+  var unseen=unseenCounts();
+  var bombRanks=[];
+  for(var r=0;r<=12;r++) if(unseen[r]===4) bombRanks.push(RANKS[r]);
+  var oppBomb=0,oppRocket=0,nextBeat=0,nextBigBeat=0,nextBombBeat=0,beatChecked=0;
+  var nextIsOpp=oppSeats.indexOf(1)>=0;
+  deals.forEach(function(deal){
+    var hasBomb=false,hasRocket=false;
+    oppSeats.forEach(function(seat){
+      var hand=deal[seat-1];
+      if(hand[13]>=1&&hand[14]>=1) hasRocket=true;
+      for(var i=0;i<=12;i++) if(hand[i]===4) hasBomb=true;
+    });
+    if(hasBomb) oppBomb++;
+    if(hasRocket) oppRocket++;
+    if(best&&!best.pass&&nextIsOpp){
+      beatChecked++;
+      var moves=genMoves(deal[0],best.move);
+      var canBeat=false,bigBeat=false,bombBeat=false;
+      moves.forEach(function(m){
+        canBeat=true;
+        if(m.type==="bomb"||m.type==="rocket") bombBeat=true;
+        else if(m.main>=11) bigBeat=true;
+      });
+      if(canBeat) nextBeat++;
+      if(bigBeat) nextBigBeat++;
+      if(bombBeat) nextBombBeat++;
+    }
+  });
+  var n=deals.length||1;
+  var bombPct=Math.round(oppBomb/n*100), rocketPct=Math.round(oppRocket/n*100);
+  if(bombPct>=30)
+    add(bombPct>=50?"high":"mid",
+      "对手有炸弹的概率约 "+bombPct+"%"+
+      (bombRanks.length?"（外面 "+bombRanks.join("、")+" 还剩 4 张）":"")+
+      "：出大牌/冲刺前先想好他炸了怎么办。");
+  if(unseen[13]>=1&&unseen[14]>=1&&rocketPct>=15)
+    add(rocketPct>=35?"high":"mid",
+      "王炸还在外面，对手握着的概率约 "+rocketPct+"%：别把胜负押在最后一手大牌上。");
+  else if(unseen[14]>=1&&oppSeats.some(function(seat){ return rem[seat]<=6; }))
+    add("mid","大王还在外面，对手剩牌不多时单张/对子别出太小。");
+  if(beatChecked&&nextBeat/beatChecked>=0.6){
+    var beatPct=Math.round(nextBeat/beatChecked*100);
+    var bigPct=Math.round((nextBigBeat+nextBombBeat)/beatChecked*100);
+    add(beatPct>=80?"high":"mid",
+      "推荐这手下家约 "+beatPct+"% 能压过"+
+      (bigPct>=25?"，其中约 "+bigPct+"% 是压 A/2/王或直接炸":"")+
+      "：已经按他会压来算了，别指望他放行。");
+  }
+  /* 画像类提醒 */
+  [1,2].forEach(function(seat){
+    var traits=profileTraits(seat), st=effectiveProfile().seats[seat];
+    if(traits.indexOf("爱压大牌")>=0&&seat===1&&best&&!best.pass&&best.move.main<=9)
+      add("mid","下家爱压大牌（压牌 "+st.beatOpp+" 次里 "+st.beatBig+
+        " 次用 A/2/王/炸）：领小牌大概率被他顶大牌。");
+    if(traits.indexOf("炸弹果断")>=0&&bombPct>=20)
+      add("mid",PLAYER_NAMES[seat]+"炸弹果断（已记 "+st.games+" 局用了 "+
+        (st.bombs+st.rockets)+" 次炸）：他有炸多半不会忍太久。");
+    if(traits.indexOf("藏炸")>=0&&bombPct>=25)
+      add("mid",PLAYER_NAMES[seat]+"习惯藏炸（已记 "+st.games+" 局只用了 "+
+        (st.bombs+st.rockets)+" 次炸）：越到残局越要防他突然炸。");
+    if(traits.indexOf("爱压队友")>=0&&teammate===seat)
+      add("mid","同伴爱压队友的牌：送牌时领得再小一点，别指望他让。");
+  });
+  warns.sort(function(a,b){
+    return (a.level==="high"?0:1)-(b.level==="high"?0:1);
+  });
+  return warns.slice(0,5);
+}
+
 /* ================= 界面状态 ================= */
 function countsFromSpec(spec){
   var c=zeros();
@@ -1307,7 +1797,7 @@ var S={
   remaining:[17,17,20],
   playedBy:[zeros(),zeros(),zeros()], playedTotal:zeros(),
   turn:2, lastPlay:null, passStreak:0, history:[], winner:null,
-  initialHand:null, initialBottom:null
+  initialHand:null, initialBottom:null, profileRecorded:false
 };
 var selection=zeros(), selStack=[], snapshots=[];
 var currentOptions=[], computeToken=0, lastComputeKey="";
@@ -1485,8 +1975,40 @@ function renderActions(){
     return '<button type="button" class="btn'+(a[2]?" "+a[2]:"")+'" data-act="'+a[0]+'"'+dis+">"+a[1]+"</button>";
   }).join("");
 }
+function renderWarnings(warns){
+  var panel=$("warnPanel");
+  if(!warns||!warns.length){ panel.style.display="none"; return; }
+  panel.style.display="";
+  $("warnList").innerHTML=warns.map(function(w){
+    return '<li class="warn-'+w.level+'">'+(w.level==="high"?"【注意】":"· ")+w.text+"</li>";
+  }).join("");
+}
+function renderProfile(){
+  var prof=effectiveProfile();
+  var html=[1,2].map(function(seat){
+    var st=prof.seats[seat], traits=profileTraits(seat);
+    var traitHtml=traits.length
+      ? traits.map(function(t){ return '<span class="trait">'+t+"</span>"; }).join("")
+      : '<span class="trait none">'+(st.games||st.followOpp||st.leads
+          ?"样本还少，继续观察":"还没记录，打完一局开始学习")+"</span>";
+    var stats=[];
+    if(st.games) stats.push("已记 "+st.games+" 局（地主 "+st.landlordGames+
+      " / 农民 "+st.farmerGames+"，赢 "+st.wins+"）");
+    if(st.followOpp) stats.push("跟对手牌压 "+st.beatOpp+"/"+st.followOpp+
+      "，其中压大牌 "+st.beatBig+" 次");
+    if(st.leads) stats.push("领牌 "+st.leads+" 次，领小单 "+st.leadSmallSingle+" 次");
+    if(st.bombs||st.rockets) stats.push("炸弹 "+st.bombs+" 次"+
+      (st.rockets?"、王炸 "+st.rockets+" 次":"")+
+      (st.bombsNonThreat?"，不急时炸 "+st.bombsNonThreat+" 次":""));
+    if(st.followMate) stats.push("压队友 "+st.beatMate+"/"+st.followMate+" 次");
+    return '<div class="profile-seat"><div class="who">'+PLAYER_NAMES[seat]+PLAYER_SUB[seat]+
+      '</div><div>'+traitHtml+'</div>'+
+      (stats.length?'<div class="muted">'+stats.join(" · ")+"</div>":"")+"</div>";
+  }).join("");
+  $("profileBody").innerHTML=html;
+}
 function renderAll(){
-  renderStatus(); renderPad(); renderActions();
+  renderStatus(); renderPad(); renderActions(); renderProfile();
   scheduleCompute();
 }
 
@@ -1513,12 +2035,14 @@ function computeKey(){
 function scheduleCompute(){
   if(S.phase!=="play"&&passHighlighted){ passHighlighted=false; renderActions(); }
   if(S.phase==="setup"){
+    renderWarnings([]);
     setWin(null,"录入手牌开始对局后，这里实时显示你这边的胜率估算");
     $("recoHead").textContent="推荐出法";
     $("recoBody").innerHTML='<div class="muted">先录入你的手牌和底牌，点「开始对局」。之后每轮把别人出的牌点进来，轮到你时这里会给出推荐出法和胜率。</div>';
     return;
   }
   if(S.phase==="done"){
+    renderWarnings([]);
     var won=myTeamWon(S.winner);
     setWin(won?1:0,won?"你这边赢了":"你这边输了");
     $("recoHead").textContent="本局结果";
@@ -1531,6 +2055,7 @@ function scheduleCompute(){
   lastComputeKey=key;
   currentOptions=[]; passHighlighted=false; renderActions();
   var token=++computeToken;
+  renderWarnings(computeWarnings(null));
   $("recoHead").textContent=S.turn===0?"推荐出法":"等待出牌";
   if(S.turn===0) $("recoBody").innerHTML='<div class="muted">正在推演几种出法，算胜率…</div>';
   setTimeout(function(){
@@ -1540,6 +2065,7 @@ function scheduleCompute(){
       if(token!==computeToken) return;
       currentOptions=info.options;
       var best=info.options[0];
+      renderWarnings(computeWarnings(best));
       $("recoHead").textContent="推荐出法 · "+info.positionLabel;
       setWin(best.win,"你这边（"+teamName()+"）胜率估算 · 按推荐出法 · "+info.modeLabel+" "+info.samples+" 个牌局");
       var html="";
@@ -1549,7 +2075,10 @@ function scheduleCompute(){
       html+='<div class="alts">'+info.options.slice(0,3).map(function(o,idx){
         return '<button type="button" class="alt'+(idx===0?" best":"")+'" data-alt="'+idx+'"><span>'+
           (idx===0?"推荐：":"备选：")+(o.pass?"不出":countsLabel(o.counts)+"（"+TYPE_NAMES[o.move.type]+"）")+
-          '</span><span class="pct">胜率 '+Math.round(o.win*100)+"%</span></button>";
+          '</span><span class="pct">胜率 '+Math.round(o.win*100)+"%"+
+          (o.dangerDeals>=12?' <span style="color:var(--muted);font-weight:400;font-size:12px">对手有炸时 '+
+            Math.round(o.dangerWins/o.dangerDeals*100)+"%</span>":"")+
+          "</span></button>";
       }).join("")+"</div>";
       html+='<div class="muted" style="margin-top:8px">'+(best.pass
         ?"点下面高亮的大按钮「我不出 · 推荐」确认；也可以点备选换一手。"
@@ -1565,6 +2094,7 @@ function scheduleCompute(){
       var est=estimateCurrentWin();
       if(token!==computeToken) return;
       setWin(est.win,"你这边（"+teamName()+"）胜率估算 · 当前局面 · "+est.modeLabel+" "+est.samples+" 个牌局");
+      renderWarnings(computeWarnings(null));
       passHighlighted=false; renderActions();
       $("recoBody").innerHTML='<div class="muted">轮到'+PLAYER_NAMES[S.turn]+PLAYER_SUB[S.turn]+
         "出牌。在下面点选他出的牌（或点「他不出」），轮到你时立刻给出推荐。</div>";
@@ -1573,7 +2103,7 @@ function scheduleCompute(){
 }
 
 /* ---------- 操作 ---------- */
-function snapshot(){ snapshots.push(JSON.stringify(S)); }
+function snapshot(){ snapshots.push(JSON.stringify({s:S,p:PROFILE})); }
 function clearSelection(){ selection=zeros(); selStack=[]; }
 function applyPlay(player,counts){
   snapshot();
@@ -1584,7 +2114,7 @@ function applyPlay(player,counts){
     if(player===0) S.myHand=subCounts(S.myHand,counts);
     S.history.push({player:player,counts:clone(counts),type:move.type});
     S.lastPlay={player:player,move:move}; S.passStreak=0;
-    if(S.remaining[player]===0){ S.winner=player; S.phase="done"; }
+    if(S.remaining[player]===0){ S.winner=player; S.phase="done"; recordCurrentGameProfile(); }
   } else {
     S.history.push({player:player,counts:null,type:null});
     S.passStreak++;
@@ -1616,7 +2146,7 @@ function startGame(){
   S.remaining=[0,1,2].map(function(p){ return S.landlord===p?20:17; });
   S.playedBy=[zeros(),zeros(),zeros()]; S.playedTotal=zeros();
   S.history=[]; S.lastPlay=null; S.passStreak=0; S.winner=null;
-  S.turn=S.landlord; S.phase="play";
+  S.turn=S.landlord; S.phase="play"; S.profileRecorded=false;
   snapshots=[]; clearSelection(); currentOptions=[]; passHighlighted=false; lastComputeKey="";
   setMsg(S.turn===0?"你先出，看上面的推荐。":"先录入"+PLAYER_NAMES[S.turn]+"领出的牌。");
   renderAll();
@@ -1655,11 +2185,13 @@ function doAction(act){
   }
   else if(act==="undo"){
     if(!snapshots.length) return;
-    S=JSON.parse(snapshots.pop());
+    var snap=JSON.parse(snapshots.pop());
+    S=snap.s; if(snap.p){ PROFILE=snap.p; profileCache.key=""; }
     clearSelection(); currentOptions=[]; passHighlighted=false; lastComputeKey=""; setMsg("已撤销上一步。");
     renderAll();
   }
   else if(act==="restart"){
+    if(!S.profileRecorded&&S.history.length>=12) recordCurrentGameProfile();
     S.phase="setup"; S.setupTab="hand";
     if(S.initialHand){ S.myHand=clone(S.initialHand); S.bottom=clone(S.initialBottom); }
     S.history=[]; S.lastPlay=null; S.winner=null; snapshots=[];
@@ -1668,6 +2200,7 @@ function doAction(act){
     renderAll();
   }
   else if(act==="newGame"){
+    if(!S.profileRecorded&&S.history.length>=12) recordCurrentGameProfile();
     S.phase="setup"; S.setupTab="hand";
     S.myHand=zeros(); S.bottom=zeros();
     S.history=[]; S.lastPlay=null; S.winner=null; snapshots=[];
@@ -1756,6 +2289,32 @@ $("textInput").addEventListener("keydown",function(e){
   if(e.key==="Enter"){ e.preventDefault(); fillFromText(); }
 });
 
+/* ---------- 对手画像导出/导入 ---------- */
+$("profileExportBtn").addEventListener("click",function(){
+  var code=encodeProfile(), input=$("profileCode");
+  input.value=code; input.select();
+  setMsg("档案代码已生成并选中，复制保存好；下次打开粘贴回来点「导入档案」。");
+  if(navigator.clipboard&&navigator.clipboard.writeText)
+    navigator.clipboard.writeText(code).catch(function(){});
+});
+$("profileImportBtn").addEventListener("click",function(){
+  try{
+    decodeProfile($("profileCode").value);
+    setMsg("档案已导入：已记 "+PROFILE.games+" 局，继续打会接着学。");
+    renderProfile(); lastComputeKey=""; scheduleCompute();
+  }catch(e){
+    setMsg("这串代码认不出来，检查是不是复制全了。",true);
+  }
+});
+$("profileClearBtn").addEventListener("click",function(){
+  PROFILE={version:PROFILE.version+1,games:0,
+           seats:{1:emptySeatStats(),2:emptySeatStats()}};
+  profileCache.key="";
+  $("profileCode").value="";
+  setMsg("对手画像已清空，重新开始观察。");
+  renderProfile(); lastComputeKey=""; scheduleCompute();
+});
+
 /* ---------- 截图识别初始牌（纯前端 OCR，只识别开局手牌+底牌） ---------- */
 var shotImage=null, shotWorker=null, shotBusy=false;
 function setShotStatus(text){ $("shotStatus").textContent=text||""; }
@@ -1806,7 +2365,25 @@ function cropCanvas(x0f,y0f,x1f,y1f){
 }
 var OCR_RANK={"3":0,"4":1,"5":2,"6":3,"7":4,"8":5,"9":6,"10":7,"J":8,"Q":9,"K":10,"A":11,"2":12};
 /* 从 OCR 单词里抽牌面：按横坐标排序，相邻同点数且位置几乎重合的视为同一张牌的重复识别 */
-function ranksFromWords(words,canvasWidth){
+function pickRankRow(toks,mode){
+  if(toks.length<3) return toks;
+  var hs=toks.map(function(t){return t.h;}).filter(function(h){return h>0;}).sort(function(a,b){return a-b;});
+  var medH=hs.length?hs[Math.floor(hs.length/2)]:20, tol=Math.max(10,medH*0.9), rows=[];
+  toks.slice().sort(function(a,b){return a.y-b.y;}).forEach(function(t){
+    var row=null;
+    for(var i=0;i<rows.length;i++) if(Math.abs(rows[i].y-t.y)<=tol){ row=rows[i]; break; }
+    if(!row){ row={y:t.y,items:[]}; rows.push(row); }
+    row.items.push(t); row.y=row.items.reduce(function(a,b){return a+b.y;},0)/row.items.length;
+  });
+  if(mode==="bottom"){
+    var cand=rows.filter(function(r){return r.items.length>=3;});
+    if(cand.length) return cand.sort(function(a,b){
+      return Math.abs(a.items.length-3)-Math.abs(b.items.length-3)||a.y-b.y;})[0].items;
+    return toks;
+  }
+  return rows.sort(function(a,b){return b.items.length-a.items.length;})[0].items;
+}
+function ranksFromWords(words,canvasWidth,mode){
   var toks=[];
   (words||[]).forEach(function(w){
     if(!w||!w.text||(w.confidence!==undefined&&w.confidence<25)) return;
@@ -1817,9 +2394,11 @@ function ranksFromWords(words,canvasWidth){
     matches.forEach(function(m,idx){
       toks.push({rank:OCR_RANK[m],
                  x:x0+(x1-x0)*(matches.length>1?idx/matches.length:0),
+                 y:w.bbox?(w.bbox.y0+w.bbox.y1)/2:0,
                  h:w.bbox?(w.bbox.y1-w.bbox.y0):0});
     });
   });
+  toks=pickRankRow(toks,mode);
   toks.sort(function(a,b){ return a.x-b.x; });
   var out=[];
   toks.forEach(function(t){
@@ -1853,13 +2432,13 @@ function recognizeShot(){
   }).then(function(worker){
     var handY=+$("shotHandY").value/100, bottomY=+$("shotBottomY").value/100;
     setShotStatus("正在识别手牌区…");
-    var handCv=cropCanvas(0.02,handY,0.98,1);
+    var handCv=cropCanvas(0.20,handY,0.94,0.98);
     return worker.recognize(handCv).then(function(handRes){
       setShotStatus("正在识别底牌区…");
-      var bottomCv=cropCanvas(0.28,0,0.72,bottomY);
+      var bottomCv=cropCanvas(0.42,0.07,0.78,bottomY);
       return worker.recognize(bottomCv).then(function(bottomRes){
-        return {handToks:ranksFromWords(handRes.data.words,handCv.width),
-                bottomToks:ranksFromWords(bottomRes.data.words,bottomCv.width)};
+        return {handToks:ranksFromWords(handRes.data.words,handCv.width,"hand"),
+                bottomToks:ranksFromWords(bottomRes.data.words,bottomCv.width,"bottom")};
       });
     });
   }).then(function(r){
